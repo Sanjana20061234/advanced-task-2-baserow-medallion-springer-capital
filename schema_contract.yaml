@@ -1,0 +1,91 @@
+# Data contract validated by Airflow task `validate_contract`
+# BEFORE any rows are inserted into ClickHouse bronze.
+version: "1.0"
+source: baserow
+table_name: emails
+min_rows: 1
+expected_rows: 2259
+
+# Exact business columns expected from the Baserow table (user_field_names=true).
+# Baserow also returns system fields (`id`, `order`) which are handled separately.
+required_fields:
+  - subject
+  - sender
+  - receiver
+  - timestamp
+  - message_body
+  - thread_id
+  - email_types
+  - email_status
+  - email_criticality
+  - product_types
+  - agent_effectivity
+  - agent_efficiency
+  - customer_satisfaction
+
+non_nullable_fields:
+  - subject
+  - sender
+  - receiver
+  - timestamp
+  - message_body
+  - thread_id
+  - email_types
+  - email_status
+  - email_criticality
+  - product_types
+  - agent_effectivity
+  - agent_efficiency
+  - customer_satisfaction
+
+allowed_values:
+  email_status:
+    - ongoing
+    - completed
+  email_criticality:
+    - low
+    - medium
+    - high
+  agent_effectivity:
+    - very low
+    - low
+    - medium
+    - high
+    - very high
+  agent_efficiency:
+    - very low
+    - low
+    - medium
+    - high
+    - very high
+  email_types_item:
+    - inquiry
+    - issue
+    - suggestion
+    - other matter
+  product_types_canonical:
+    - API Development
+    - API Monitoring
+    - Cloud Management
+    - IAM Service
+    - Mercury Language
+
+ranges:
+  customer_satisfaction:
+    min: -1.0
+    max: 1.0
+
+timestamp_formats:
+  description: "All accepted ISO-like UTC formats parsed in ClickHouse silver"
+  patterns:
+    - "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\+00:00$"
+    - "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{1,6}\\+00:00$"
+    - "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    - "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{1,6}Z$"
+    - "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"
+    - "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?$"
+
+# Note on negative tests:
+# Missing/renamed fields, empty tables, invalid status values, unparseable timestamps,
+# or out-of-range satisfaction scores MUST fail fast in validate_contract (retries=0)
+# before touching ClickHouse.

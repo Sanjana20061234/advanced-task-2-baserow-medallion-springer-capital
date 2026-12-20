@@ -1,0 +1,275 @@
+# ==============================================================================
+# advanced-task-2-baserow-medallion-springer-capital
+# Single docker-compose.yaml for:
+#   - Baserow (self-hosted no-code DB, all-in-one image)  -> localhost:8088
+#   - ClickHouse (bronze / silver / gold)                  -> localhost:28123 / 29000
+#   - PostgreSQL (Airflow metadata DB)                     -> internal only
+#   - Airflow 2.10.5 (LocalExecutor + dbt-clickhouse venv) -> localhost:28080
+#   - baserow-seed (one-shot idempotent API seeder)
+#
+# Recommended Docker Desktop RAM: 6 GB+
+# ==============================================================================
+
+name: baserow-medallion
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile.airflow
+  image: br-medallion-airflow:2.10.5-dbt
+  env_file:
+    - .env
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: UTC
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # ClickHouse & dbt env vars
+    CLICKHOUSE_HOST: clickhouse
+    CLICKHOUSE_HTTP_PORT: "8123"
+    CLICKHOUSE_NATIVE_PORT: "9000"
+    CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+    CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+    DBT_PROFILES_DIR: /opt/airflow/dbt
+    DBT_PROJECT_DIR: /opt/airflow/dbt
+    DBT_BIN: /opt/dbt-venv/bin/dbt
+    # Baserow connection (self-hosted runtime file or hosted env vars)
+    BASEROW_MODE: ${BASEROW_MODE:-self_hosted}
+    BASEROW_INTERNAL_URL: http://baserow:80
+    BASEROW_URL: ${BASEROW_URL:-}
+    BASEROW_API_TOKEN: ${BASEROW_API_TOKEN:-}
+    BASEROW_TABLE_ID: ${BASEROW_TABLE_ID:-}
+    BASEROW_RUNTIME_CONFIG: /opt/airflow/runtime/baserow_connection.json
+    SCHEMA_CONTRACT_PATH: /opt/airflow/project/schema_contract.yaml
+    EXPECTED_ROW_COUNT: ${EXPECTED_ROW_COUNT:-2259}
+    PYTHONPATH: /opt/airflow/project
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - ./dbt:/opt/airflow/dbt
+    - ./data:/opt/data:ro
+    - ./runtime:/opt/airflow/runtime
+    - ./schema_contract.yaml:/opt/airflow/project/schema_contract.yaml:ro
+    - ./baserow:/opt/airflow/project/baserow:ro
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks:
+    - br_net
+
+services:
+  # ----------------------------------------------------------------------------
+  # Baserow: open-source no-code database (self-hosted default)
+  # ----------------------------------------------------------------------------
+  baserow:
+    image: baserow/baserow:2.4.3
+    container_name: br-medallion-baserow
+    restart: unless-stopped
+    environment:
+      BASEROW_PUBLIC_URL: ${BASEROW_PUBLIC_URL:-http://localhost:8088}
+      BASEROW_EXTRA_PUBLIC_URLS: http://baserow,http://baserow:80,http://br-medallion-baserow,http://br-medallion-baserow:80
+      BASEROW_CADDY_ADDRESSES: ":80"
+      SECRET_KEY: ${BASEROW_SECRET_KEY}
+      BASEROW_AMOUNT_OF_WORKERS: "1"
+      DISABLE_VOLUME_CHECK: "yes"
+    ports:
+      - "${BASEROW_PORT:-8088}:80"
+    volumes:
+      - baserow_data:/baserow/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:80/api/_health/ || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 90s
+    mem_limit: 2500m
+    networks:
+      - br_net
+
+  # ----------------------------------------------------------------------------
+  # One-shot idempotent Baserow seeder (reuses Airflow image for pinned Python)
+  # ----------------------------------------------------------------------------
+  baserow-seed:
+    image: br-medallion-airflow:2.10.5-dbt
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow
+    container_name: br-medallion-baserow-seed
+    restart: "no"
+    entrypoint: ["python", "/opt/airflow/project/baserow/seed_baserow.py"]
+    env_file:
+      - .env
+    environment:
+      BASEROW_MODE: ${BASEROW_MODE:-self_hosted}
+      BASEROW_INTERNAL_URL: http://baserow:80
+      BASEROW_PUBLIC_URL: ${BASEROW_PUBLIC_URL:-http://localhost:8088}
+      BASEROW_ADMIN_NAME: ${BASEROW_ADMIN_NAME:-Data Engineer}
+      BASEROW_ADMIN_EMAIL: ${BASEROW_ADMIN_EMAIL}
+      BASEROW_ADMIN_PASSWORD: ${BASEROW_ADMIN_PASSWORD}
+      BASEROW_WORKSPACE_NAME: ${BASEROW_WORKSPACE_NAME:-Springer Capital}
+      BASEROW_DATABASE_NAME: ${BASEROW_DATABASE_NAME:-customer_care}
+      BASEROW_TABLE_NAME: ${BASEROW_TABLE_NAME:-emails}
+      BASEROW_URL: ${BASEROW_URL:-}
+      BASEROW_API_TOKEN: ${BASEROW_API_TOKEN:-}
+      BASEROW_TABLE_ID: ${BASEROW_TABLE_ID:-}
+      DATASET_CSV_PATH: /opt/data/customer_care_emails.csv
+      BASEROW_RUNTIME_CONFIG: /opt/airflow/runtime/baserow_connection.json
+      EXPECTED_ROW_COUNT: ${EXPECTED_ROW_COUNT:-2259}
+    volumes:
+      - ./data:/opt/data:ro
+      - ./baserow:/opt/airflow/project/baserow:ro
+      - ./runtime:/opt/airflow/runtime
+    user: "${AIRFLOW_UID:-50000}:0"
+    depends_on:
+      baserow:
+        condition: service_healthy
+    networks:
+      - br_net
+
+  # ----------------------------------------------------------------------------
+  # ClickHouse: OLAP warehouse hosting bronze, silver, and gold databases
+  # ----------------------------------------------------------------------------
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: br-medallion-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: bronze
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "${CLICKHOUSE_HTTP_PORT:-28123}:8123"
+      - "${CLICKHOUSE_NATIVE_PORT:-29000}:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+    mem_limit: 1200m
+    networks:
+      - br_net
+
+  # ----------------------------------------------------------------------------
+  # PostgreSQL: Airflow metadata database
+  # ----------------------------------------------------------------------------
+  postgres:
+    image: postgres:16.15-alpine
+    container_name: br-medallion-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 384m
+    networks:
+      - br_net
+
+  # ----------------------------------------------------------------------------
+  # Airflow DB migration & admin user bootstrap (one-shot)
+  # ----------------------------------------------------------------------------
+  airflow-init:
+    <<: *airflow-common
+    container_name: br-medallion-airflow-init
+    restart: "no"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        airflow db migrate
+        airflow users create \
+          --username "$${AIRFLOW_ADMIN_USER}" \
+          --password "$${AIRFLOW_ADMIN_PASSWORD}" \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email "$${AIRFLOW_ADMIN_EMAIL}" \
+          || echo "Admin user already exists, continuing."
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
+  # ----------------------------------------------------------------------------
+  # Airflow Webserver (UI on localhost:28080)
+  # ----------------------------------------------------------------------------
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: br-medallion-airflow-webserver
+    restart: unless-stopped
+    command: webserver
+    ports:
+      - "${AIRFLOW_PORT:-28080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    mem_limit: 1024m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+      baserow:
+        condition: service_healthy
+
+  # ----------------------------------------------------------------------------
+  # Airflow Scheduler (runs DAGs via LocalExecutor)
+  # ----------------------------------------------------------------------------
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: br-medallion-airflow-scheduler
+    restart: unless-stopped
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8974/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    mem_limit: 1024m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+      baserow:
+        condition: service_healthy
+
+volumes:
+  baserow_data:
+    name: br_medallion_baserow_data
+  clickhouse_data:
+    name: br_medallion_clickhouse_data
+  postgres_data:
+    name: br_medallion_postgres_data
+
+networks:
+  br_net:
+    name: br_medallion_net

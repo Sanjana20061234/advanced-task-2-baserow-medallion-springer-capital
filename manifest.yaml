@@ -1,0 +1,104 @@
+# Project manifest for advanced-task-2-baserow-medallion-springer-capital
+project:
+  name: advanced-task-2-baserow-medallion-springer-capital
+  task: "Advanced Task 2: Baserow as a third source (ELT Medallion)"
+  architecture: "ELT (Baserow REST API -> ClickHouse bronze -> dbt silver -> dbt gold)"
+  orchestrator: apache-airflow
+  author: Sanjana20061234
+
+dataset:
+  name: rtweera/customer_care_emails
+  source_url: https://huggingface.co/datasets/rtweera/customer_care_emails
+  license: GPL-3.0
+  local_path: data/customer_care_emails.csv
+  expected_rows: 2259
+  expected_columns: 13
+  file_bytes: 1505981
+  sha256: 5d56efd79e36d59699679abf55e85aa6ebcb75c870dc9b4920690c470d9eb963
+  date_range_utc:
+    min: "2023-08-12T10:15:32.000Z"
+    max: "2023-12-20T14:57:22.000Z"
+  known_issues:
+    - "thread_id repeats (671 distinct across 2,259 emails) - not a primary key"
+    - "timestamps appear in 6 ISO/space formats (+00:00, Z, ms, us, naive)"
+    - "email_types and product_types are Python-list strings (e.g. \"['inquiry']\")"
+    - "product_types has 10 casing variants mapping to 5 canonical products"
+    - "message_body has 3 mojibake occurrences of UTF-8 curly apostrophe (â€™)"
+    - "sender has 1 casing duplicate (John.Doe@example.com vs john.doe@example.com)"
+    - "2 subjects and 20 message_body values have leading/trailing whitespace"
+    - "customer_satisfaction spans [-1.0, 1.0] (actual: -0.9954 to 0.9991)"
+
+pinned_versions:
+  checked_date: "2026-12-20"
+  cutoff_date: "2026-12-06"
+  images:
+    baserow: "baserow/baserow:2.4.3"
+    clickhouse: "clickhouse/clickhouse-server:25.8"
+    postgres: "postgres:16.15-alpine"
+    airflow: "apache/airflow:2.10.5-python3.11"
+  python_packages:
+    airflow_env:
+      clickhouse-connect: "1.14.0"
+      requests: "2.34.2"
+      pandas: "2.2.3"
+      pyyaml: "6.0.3"
+    dbt_venv:
+      dbt-core: "1.11.17"
+      dbt-clickhouse: "1.10.4"
+
+ports:
+  baserow_http: 8088
+  airflow_http: 28080
+  clickhouse_http: 28123
+  clickhouse_native: 29000
+
+containers:
+  prefix: "br-medallion-"
+  services:
+    - br-medallion-baserow
+    - br-medallion-baserow-seed
+    - br-medallion-clickhouse
+    - br-medallion-postgres
+    - br-medallion-airflow-init
+    - br-medallion-airflow-webserver
+    - br-medallion-airflow-scheduler
+
+baserow:
+  default_mode: self_hosted
+  workspace: "Springer Capital"
+  database: "customer_care"
+  table: "emails"
+  hosted_alternative: "Set BASEROW_MODE=hosted, BASEROW_URL=https://api.baserow.io, BASEROW_API_TOKEN, BASEROW_TABLE_ID"
+
+layers:
+  bronze:
+    database: bronze
+    table: bronze.emails_baserow
+    engine: MergeTree
+  silver:
+    database: silver
+    tables:
+      - silver.emails_baserow
+      - silver.emails_baserow_rejected
+    engine: ReplacingMergeTree
+  gold:
+    database: gold
+    tables:
+      - gold.baserow_daily_email_volume
+      - gold.baserow_product_satisfaction
+      - gold.baserow_email_type_breakdown
+      - gold.baserow_thread_summary
+      - gold.baserow_pipeline_health
+      - gold.baserow_source_reconciliation
+
+dags:
+  - id: baserow_to_clickhouse
+    schedule: null
+    description: "Manual end-to-end Baserow -> ClickHouse bronze -> dbt silver -> dbt gold pipeline"
+  - id: dbt_baserow_refresh
+    schedule: "*/10 * * * *"
+    paused_by_default: true
+    description: "Refreshes dbt silver and gold models and tests"
+
+ram_budget:
+  recommended_docker_memory_gb: 6

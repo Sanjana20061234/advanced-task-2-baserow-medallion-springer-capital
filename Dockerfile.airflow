@@ -1,0 +1,27 @@
+# Custom Airflow 2.10.5 image with ClickHouse/HTTP helpers and an isolated dbt venv.
+# Keeping dbt in /opt/dbt-venv prevents protobuf/click/jinja2 conflicts with Airflow.
+FROM apache/airflow:2.10.5-python3.11
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create dbt virtualenv writable by airflow user
+RUN python -m venv /opt/dbt-venv \
+    && /opt/dbt-venv/bin/pip install --no-cache-dir --upgrade pip==26.0.1 \
+    && /opt/dbt-venv/bin/pip install --no-cache-dir \
+        dbt-core==1.11.17 \
+        dbt-clickhouse==1.10.4 \
+    && chown -R airflow:0 /opt/dbt-venv
+
+ENV DBT_BIN=/opt/dbt-venv/bin/dbt
+
+USER airflow
+
+# Airflow-side packages for Baserow extraction, contract validation, and ClickHouse loading.
+RUN pip install --no-cache-dir \
+    clickhouse-connect==1.14.0 \
+    requests==2.34.2 \
+    pandas==2.2.3 \
+    pyyaml==6.0.3
