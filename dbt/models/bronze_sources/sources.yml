@@ -1,0 +1,36 @@
+version: 2
+
+sources:
+  - name: bronze
+    database: bronze
+    schema: bronze
+    description: "Raw data landed directly from external sources (ELT landing zone)."
+    # Freshness computed from the latest bronze ingestion timestamp (_extracted_at),
+    # never from the first-seen row.
+    loaded_at_field: _extracted_at
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 7, period: day}
+    tables:
+      - name: emails_baserow
+        description: "Raw customer care emails extracted from Baserow REST API. All business columns stored as String."
+        columns:
+          - name: _baserow_row_id
+            description: "Immutable row ID assigned by Baserow."
+            data_tests:
+              - not_null
+          - name: _source
+            description: "Source identifier (always 'baserow')."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ['baserow']
+          - name: _extracted_at
+            description: "UTC extraction timestamp when Airflow pulled this snapshot."
+            data_tests:
+              - not_null
+          - name: _batch_id
+            description: "Deterministic SHA-256 content hash identifying the raw batch."
+            data_tests:
+              - not_null
