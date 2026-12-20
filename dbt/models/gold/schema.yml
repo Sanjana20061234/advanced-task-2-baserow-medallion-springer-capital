@@ -1,0 +1,114 @@
+version: 2
+
+models:
+  - name: baserow_daily_email_volume
+    description: "Daily email volume, status counts, criticality split, and average satisfaction."
+    columns:
+      - name: email_date_utc
+        data_tests:
+          - not_null
+          - unique
+      - name: email_count
+        data_tests:
+          - not_null
+      - name: distinct_threads
+        data_tests:
+          - not_null
+      - name: avg_customer_satisfaction
+        data_tests:
+          - not_null
+
+  - name: baserow_product_satisfaction
+    description: "Satisfaction and ticket volume per canonical product (5 products)."
+    columns:
+      - name: product_name
+        data_tests:
+          - not_null
+          - unique
+          - accepted_values:
+              arguments:
+                values:
+                  - 'API Development'
+                  - 'API Monitoring'
+                  - 'Cloud Management'
+                  - 'IAM Service'
+                  - 'Mercury Language'
+      - name: email_mentions
+        data_tests:
+          - not_null
+      - name: avg_customer_satisfaction
+        data_tests:
+          - not_null
+
+  - name: baserow_email_type_breakdown
+    description: "Email counts and satisfaction grouped by email type and status."
+    columns:
+      - name: email_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['inquiry', 'issue', 'suggestion', 'other matter']
+      - name: email_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['ongoing', 'completed']
+      - name: email_count
+        data_tests:
+          - not_null
+
+  - name: baserow_thread_summary
+    description: "One row per email thread with lifecycle timing, latest status, and products mentioned."
+    columns:
+      - name: thread_id
+        data_tests:
+          - not_null
+          - unique
+      - name: email_count
+        data_tests:
+          - not_null
+      - name: latest_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['ongoing', 'completed']
+
+  - name: baserow_pipeline_health
+    description: "Pipeline observability table with latest bronze ingestion freshness lag."
+    columns:
+      - name: source_name
+        data_tests:
+          - not_null
+          - unique
+          - accepted_values:
+              arguments:
+                values: ['baserow']
+      - name: latest_bronze_extracted_at
+        data_tests:
+          - not_null
+      - name: freshness_lag_seconds
+        data_tests:
+          - not_null
+
+  - name: baserow_source_reconciliation
+    description: "Reconciles Baserow bronze distinct row IDs, silver rows, rejected rows, and expected 2,259 count."
+    columns:
+      - name: source_name
+        data_tests:
+          - not_null
+          - unique
+          - accepted_values:
+              arguments:
+                values: ['baserow']
+      - name: expected_rows
+        data_tests:
+          - not_null
+      - name: silver_rows
+        data_tests:
+          - not_null
+      - name: is_reconciled
+        data_tests:
+          - not_null
