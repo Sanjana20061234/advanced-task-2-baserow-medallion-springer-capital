@@ -1,0 +1,117 @@
+version: 2
+
+models:
+  - name: emails_baserow
+    description: "Cleaned, typed, canonicalized customer care emails from Baserow (deduplicated by _baserow_row_id)."
+    columns:
+      - name: email_key
+        description: "Deterministic SHA-256 business key: thread_id|utc_iso|sender|md5(cleaned_body)."
+        data_tests:
+          - not_null
+          - unique
+      - name: _baserow_row_id
+        description: "Immutable row ID from Baserow, deduplication key for ReplacingMergeTree."
+        data_tests:
+          - not_null
+          - unique
+          - relationships:
+              arguments:
+                to: source('bronze', 'emails_baserow')
+                field: _baserow_row_id
+      - name: _source
+        description: "Source system identifier."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['baserow']
+      - name: _extracted_at
+        description: "Latest UTC extraction timestamp for this Baserow row."
+        data_tests:
+          - not_null
+      - name: _batch_id
+        description: "Deterministic batch content hash."
+        data_tests:
+          - not_null
+      - name: thread_id
+        description: "Email thread identifier (repeats across replies)."
+        data_tests:
+          - not_null
+      - name: email_timestamp_utc
+        description: "Parsed UTC timestamp as DateTime64(3, 'UTC')."
+        data_tests:
+          - not_null
+      - name: subject
+        description: "Trimmed, mojibake-repaired subject line."
+        data_tests:
+          - not_null
+      - name: sender
+        description: "Trimmed sender email address."
+        data_tests:
+          - not_null
+      - name: receiver
+        description: "Trimmed receiver email address."
+        data_tests:
+          - not_null
+      - name: message_body
+        description: "Trimmed, mojibake-repaired message body."
+        data_tests:
+          - not_null
+      - name: email_types
+        description: "Array(String) of email types parsed from Python-list string."
+        data_tests:
+          - not_null
+      - name: primary_email_type
+        description: "First email type element."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['inquiry', 'issue', 'suggestion', 'other matter']
+      - name: email_status
+        description: "Current email status."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['ongoing', 'completed']
+      - name: email_criticality
+        description: "Email criticality level."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['low', 'medium', 'high']
+      - name: product_types
+        description: "Canonicalized Array(String) of mentioned products."
+        data_tests:
+          - not_null
+      - name: agent_effectivity
+        description: "Agent effectivity rating."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['very low', 'low', 'medium', 'high', 'very high']
+      - name: agent_efficiency
+        description: "Agent efficiency rating."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['very low', 'low', 'medium', 'high', 'very high']
+      - name: customer_satisfaction
+        description: "Numeric sentiment/satisfaction score in [-1.0, 1.0]."
+        data_tests:
+          - not_null
+
+  - name: emails_baserow_rejected
+    description: "Quarantined rows failing silver data quality rules, with reject_reason."
+    columns:
+      - name: _baserow_row_id
+        data_tests:
+          - not_null
+          - unique
+      - name: reject_reason
+        data_tests:
+          - not_null
